@@ -285,6 +285,23 @@ def is_direct_merge_compatible(video_fmt: dict, audio_fmt: dict) -> bool:
     return video_ok and audio_ok
 
 
+def video_codec_label(fmt: dict) -> str:
+    """Friendly video codec name: H.264, VP9, AV1, or the raw codec string."""
+    vcodec = fmt.get("vcodec") or ""
+    if vcodec.startswith("avc1"):
+        return "H.264"
+    if vcodec.startswith(("vp09", "vp9")):
+        return "VP9"
+    if vcodec.startswith("av01"):
+        return "AV1"
+    return vcodec
+
+
+def channel_label(channels: int | None) -> str:
+    """ "5.1" / "7.1" for surround audio; empty for mono/stereo/unknown."""
+    return {6: "5.1", 8: "7.1"}.get(channels or 0, "")
+
+
 def create_descriptive_filename(
     video_title: str, task_id: str, file_extension: str = "mp4", quality_info: str | None = None
 ) -> str:
@@ -737,9 +754,17 @@ def extract_video_info():
                         "abr": fmt.get("abr"),
                         "tbr": fmt.get("tbr"),
                         "fps": fmt.get("fps"),
+                        "audio_channels": fmt.get("audio_channels"),
+                        "channel_label": channel_label(fmt.get("audio_channels")),
                     }
                     # Skip storyboards early
                     if fmt.get("format_note") == "storyboard" or fmt.get("ext") == "mhtml":
+                        continue
+
+                    # Skip YouTube's "Stable volume" (dynamic range compressed) variants, e.g.
+                    # "251-drc". They look identical to the normal format in the list and
+                    # report a fractionally higher bitrate, so they could win "best audio".
+                    if str(fmt.get("format_id", "")).endswith("-drc"):
                         continue
 
                     # Skip formats whose codecs yt-dlp cannot identify (e.g. IAMF immersive
@@ -766,6 +791,7 @@ def extract_video_info():
                     is_inferred_audio = vcodec_val == "none"
 
                     if is_video_stream:
+                        format_entry["codec_label"] = video_codec_label(fmt)
                         # YouTube serves AI-upscaled renditions (format IDs ending "-sr") at a
                         # higher resolution than the original upload. Label them so a
                         # "1080p" choice is not mistaken for a native 1080p source.
@@ -841,6 +867,21 @@ def extract_video_info():
             video_audio_formats = sort_by_quality(video_audio_formats)
             video_only_formats = sort_by_quality(video_only_formats)
             audio_only_formats = sort_by_quality(audio_only_formats, is_audio=True)
+
+            # HLS audio streams (format_note "Default, low/high") duplicate the regular AAC
+            # formats. Keep them only when nothing else exists, with a readable name.
+            non_hls_audio = [f for f in audio_only_formats if f["protocol"] not in ("m3u8", "m3u8_native")]
+            if non_hls_audio:
+                audio_only_formats = non_hls_audio
+            else:
+                for f in audio_only_formats:
+                    level = "high" if "high" in str(f.get("quality", "")).lower() else "low"
+                    f["quality"] = f"AAC ({level})"
+
+            # Flag surround tracks, e.g. "388kbps · 5.1"
+            for f in audio_only_formats:
+                if f.get("channel_label"):
+                    f["quality"] = f"{f['quality']} · {f['channel_label']}"
 
             # Add MP3 conversion options if audio formats exist
             if audio_only_formats:
