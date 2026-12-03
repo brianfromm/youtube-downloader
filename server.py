@@ -91,7 +91,54 @@ task_statuses: dict[str, dict[str, Any]] = {}
 COMPLETED_TASKS: dict[str, dict[str, Any]] = {}
 cancelled_tasks: set[str] = set()
 PROCESSED_FILES_DIR = os.path.join(os.getcwd(), "processed_files")
+
+# Order of tasks waiting in task_queue (queue.Queue cannot be inspected safely), plus the
+# task the worker is running, so status responses can report how many downloads are ahead.
+_queue_lock = threading.Lock()
+_waiting_task_ids: list[str] = []
+_running_task_id: str | None = None
 # --- End Task Queue Setup ---
+
+
+def enqueue_task(task_details: dict[str, Any], initial_status: dict[str, Any]) -> None:
+    """Record a task's queued status and position, then hand it to the worker.
+
+    The status is set before the put so the worker's "processing" status can never be
+    overwritten by a late "queued" one.
+    """
+    task_id = task_details["task_id"]
+    task_statuses[task_id] = initial_status
+    COMPLETED_TASKS[task_id] = initial_status
+    with _queue_lock:
+        _waiting_task_ids.append(task_id)
+    task_queue.put(task_details)
+
+
+def _mark_task_running(task_id: str | None) -> None:
+    """Called by the worker when it starts (task_id) or finishes (None) a task."""
+    global _running_task_id
+    with _queue_lock:
+        if task_id is not None and task_id in _waiting_task_ids:
+            _waiting_task_ids.remove(task_id)
+        _running_task_id = task_id
+
+
+def downloads_ahead_of(task_id: str) -> int:
+    """How many tasks will run before this queued task (the running one included)."""
+    with _queue_lock:
+        if task_id not in _waiting_task_ids:
+            return 0
+        ahead = [t for t in _waiting_task_ids[: _waiting_task_ids.index(task_id)] if t not in cancelled_tasks]
+        return len(ahead) + (1 if _running_task_id else 0)
+
+
+def format_eta(seconds: float | None) -> str:
+    """Human time remaining, e.g. "about 2 min left"; empty when unknown or very short."""
+    if not seconds or seconds < 5:
+        return ""
+    if seconds < 55:
+        return f"about {int(round(seconds / 5) * 5)} sec left"
+    return f"about {max(1, round(seconds / 60))} min left"
 
 
 def clean_filename_for_storage(filename):
@@ -279,6 +326,7 @@ def _update_progress(task_id: str, progress_data: dict[str, Any], phase: str = "
                     "total_bytes": total,
                     "speed_bytes_per_sec": speed or 0,
                     "eta_seconds": eta or 0,
+                    "eta_text": format_eta(eta),
                     "message": f"{phase.replace('_', ' ').title()}: {progress_percent:.1f}%",
                 }
             )
@@ -293,6 +341,8 @@ def _update_progress(task_id: str, progress_data: dict[str, Any], phase: str = "
                     "status": "processing",
                     "phase": f"{phase}_complete",
                     "progress_percent": 100,
+                    "eta_seconds": 0,
+                    "eta_text": "",
                     "message": f"{phase.replace('_', ' ').title()} complete",
                 }
             )
@@ -317,6 +367,8 @@ def _postprocessor_hook(task_id: str, d: dict[str, Any]) -> None:
                     "status": "processing",
                     "phase": "combining",
                     "progress_percent": 0,
+                    "eta_seconds": 0,
+                    "eta_text": "",
                     "message": "Combining video and audio...",
                 }
             )
@@ -389,6 +441,9 @@ def _parse_ffmpeg_progress(task_id: str, stderr_line: str, total_duration: float
                 # Extract speed if available
                 speed_match = re.search(r"speed=\s*(\d+\.?\d*)x", stderr_line)
                 speed_text = speed_match.group(1) if speed_match else ""
+                # Seconds of wall-clock time left = media seconds left / encoding speed
+                speed = float(speed_text) if speed_text else 0.0
+                eta_seconds = (total_duration - current_time) / speed if speed > 0 else 0
 
                 # Update task status
                 current_status = task_statuses.get(task_id, {})
@@ -397,6 +452,10 @@ def _parse_ffmpeg_progress(task_id: str, stderr_line: str, total_duration: float
                         "status": "processing",
                         "phase": "combining",
                         "progress_percent": round(progress_percent, 1),
+                        "eta_seconds": round(eta_seconds),
+                        # FFmpeg's speed is unreliable while it warms up (an early reading
+                        # suggested 11 min for an 80 s job), so hold the estimate until 5%
+                        "eta_text": format_eta(eta_seconds) if progress_percent >= 5 else "",
                         "message": f"Combining: {progress_percent:.1f}%" + (f" ({speed_text}x)" if speed_text else ""),
                     }
                 )
@@ -798,6 +857,8 @@ def _manual_combine_for_worker(
                 "status": "processing",
                 "phase": "combining",
                 "progress_percent": 0,
+                "eta_seconds": 0,
+                "eta_text": "",
                 "message": "Combining video and audio...",
             }
         )
@@ -1392,8 +1453,12 @@ def combination_worker_loop():
         try:
             task_details = task_queue.get()
             task_id = task_details["task_id"]
+            _mark_task_running(task_id)
             app.logger.info(f"👷 Worker picked up task: {task_id} with details: {task_details}")
-            _process_task(task_details)
+            try:
+                _process_task(task_details)
+            finally:
+                _mark_task_running(None)
             task_queue.task_done()
             app.logger.info(f"✅ Worker finished task: {task_id}")
         except Exception as e:
@@ -1500,11 +1565,10 @@ def combine_video_audio_queued():
             "type": "combination",  # Specify task type
         }
 
-        task_queue.put(task_details)
-        task_statuses[task_id] = {
-            "status": "queued",
-            "message": "Request accepted and queued for processing.",
-        }
+        enqueue_task(
+            task_details,
+            {"status": "queued", "message": "Request accepted and queued for processing."},
+        )
 
         app.logger.info(f"📨 Task {task_id} (combination) queued for URL: {url}")
 
@@ -1553,12 +1617,10 @@ def queue_individual_download_task():
             "submitted_at": time.time(),
         }
 
-        task_queue.put(task_details)
-        task_statuses[task_id] = {
-            "status": "queued",
-            "message": "Individual download accepted and queued.",
-        }
-        COMPLETED_TASKS[task_id] = task_statuses[task_id]  # Initialize for polling
+        enqueue_task(
+            task_details,
+            {"status": "queued", "message": "Individual download accepted and queued."},
+        )
 
         app.logger.info(f"+ Queued ind. task {task_id} for URL: {url}, fmt: {format_id}")
 
@@ -1587,6 +1649,8 @@ def get_task_status(task_id):
     status_info = task_statuses.get(task_id)
     if not status_info:
         return jsonify({"error": "Task ID not found"}), 404
+    if status_info.get("status") == "queued":
+        return jsonify({**status_info, "downloads_ahead": downloads_ahead_of(task_id)}), 200
     return jsonify(status_info), 200
 
 

@@ -474,6 +474,7 @@ footer p {
 .phase-status {
   color: #7f8c8d;
   font-weight: 500;
+  white-space: nowrap; /* keep "45% · about 2 min left" on one line */
 }
 
 .progress-bar-bg {
