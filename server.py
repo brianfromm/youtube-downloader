@@ -570,12 +570,13 @@ def _mp3_postprocessor_hook(task_id: str, d: dict[str, Any]) -> None:
 
 def _parse_ffmpeg_progress(task_id: str, stderr_line: str, total_duration: float) -> None:
     """Parse FFmpeg stderr output and update task progress"""
-    try:
-        # Check if task has been cancelled - signal to abort FFmpeg
-        if task_id in cancelled_tasks:
-            app.logger.info(f"🚫 Task {task_id} cancelled during FFmpeg combine, signaling abort")
-            raise Exception(f"Task {task_id} cancelled by user")
+    # Check if task has been cancelled - signal to abort FFmpeg. Outside the try below so
+    # a cancellation isn't logged as a parse error (same as _update_progress).
+    if task_id in cancelled_tasks:
+        app.logger.info(f"🚫 Task {task_id} cancelled during FFmpeg combine, signaling abort")
+        raise Exception(f"Task {task_id} cancelled by user")
 
+    try:
         # FFmpeg outputs progress in format: "time=HH:MM:SS.ms ..."
         # Example: "frame=  123 fps= 45 q=28.0 size=    1024kB time=00:00:05.12 bitrate=1638.4kbits/s speed=1.2x"
         if "time=" in stderr_line:
@@ -1110,6 +1111,8 @@ def _manual_combine_for_worker(
         return final_disk_filename  # Return the actual filename created
 
     except Exception as e:
+        if "cancelled by user" in str(e):
+            raise  # Not a failure; the caller logs it and cleans up
         app.logger.error(f"❌ Task {task_id}: Manual FFmpeg combine failed: {e!s}")
         traceback.print_exc()
         raise  # Re-raise to be caught by the calling function in _perform_combination_task
@@ -1294,6 +1297,7 @@ def _perform_combination_task(task_details):  # Renamed from _perform_actual_com
             # Check if task was cancelled
             if "cancelled by user" in str(e_manual_combine):
                 app.logger.info(f"🚫 Task {task_id}: Manual combine cancelled, stopping processing")
+                remove_partial_outputs(final_output_path)  # FFmpeg's half-written output
                 cancelled_tasks.discard(task_id)  # Clean up cancelled set
                 return  # Exit early, status already set to "cancelled"
 
