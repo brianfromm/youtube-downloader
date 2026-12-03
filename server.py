@@ -109,6 +109,18 @@ def clean_filename_for_storage(filename):
     return filename
 
 
+UPSCALED_LABEL = "AI-upscaled"
+
+
+class TranscodeRequired(Exception):  # noqa: N818 - control-flow signal, not an error
+    """Formats need FFmpeg transcoding; route to the manual combine path (not a failure)."""
+
+
+def is_ai_upscaled(fmt: dict) -> bool:
+    """Return True for YouTube's AI-upscaled renditions (format IDs like "248-sr")."""
+    return str(fmt.get("format_id", "")).endswith("-sr") or UPSCALED_LABEL in (fmt.get("format_note") or "")
+
+
 def create_descriptive_filename(
     video_title: str, task_id: str, file_extension: str = "mp4", quality_info: str | None = None
 ) -> str:
@@ -561,12 +573,19 @@ def extract_video_info():
                     # (e.g., format 233, 234 in logs)
                     is_inferred_audio = vcodec_val == "none"
 
+                    if is_video_stream:
+                        # YouTube serves AI-upscaled renditions (format IDs ending "-sr") at a
+                        # higher resolution than the original upload. Label them so a
+                        # "1080p" choice is not mistaken for a native 1080p source.
+                        format_entry["upscaled"] = is_ai_upscaled(fmt)
+                        format_entry["quality"] = f"{fmt.get('height')}p"
+                        if format_entry["upscaled"]:
+                            format_entry["quality"] += f" ({UPSCALED_LABEL})"
+
                     if is_video_stream and is_audio_stream_explicit:
                         format_entry["type"] = "video+audio"
-                        format_entry["quality"] = f"{fmt.get('height')}p"
                     elif is_video_stream:
                         format_entry["type"] = "video-only"
-                        format_entry["quality"] = f"{fmt.get('height')}p"
                     elif is_audio_stream_explicit or is_inferred_audio:
                         format_entry["type"] = "audio-only"
                         if format_entry["protocol"] in ["m3u8", "m3u8_native"]:
@@ -921,7 +940,7 @@ def _perform_combination_task(task_details):  # Renamed from _perform_actual_com
                 f"Video: {video_vcodec} ({video_ext}), Audio: {audio_acodec} ({audio_ext}). "
                 f"Using manual combine for FFmpeg progress tracking."
             )
-            raise Exception("Transcoding required, skipping yt-dlp direct merge for progress tracking")
+            raise TranscodeRequired()
 
         if compatible_for_direct_merge:
             ydl_opts_combine = {
@@ -968,7 +987,10 @@ def _perform_combination_task(task_details):  # Renamed from _perform_actual_com
             cancelled_tasks.discard(task_id)  # Clean up cancelled set
             return  # Exit early, status already set to "cancelled"
 
-        app.logger.warning(f"⚠️ yt-dlp merge failed for task {task_id}: {e_yt_dlp_combine!s}. Falling back to manual.")
+        if not isinstance(e_yt_dlp_combine, TranscodeRequired):
+            app.logger.warning(
+                f"⚠️ yt-dlp merge failed for task {task_id}: {e_yt_dlp_combine!s}. Falling back to manual."
+            )
 
         # Attempt 2: Manual download and ffmpeg combination (with transcoding)
         try:
@@ -1093,7 +1115,8 @@ def _perform_individual_download(task_details):
 
         resolution_text = ""
         if selected_format.get("height"):
-            resolution_text = f"({selected_format.get('height')}p)"
+            upscaled_suffix = f" {UPSCALED_LABEL}" if selected_format.get("upscaled") else ""
+            resolution_text = f"({selected_format.get('height')}p{upscaled_suffix})"
         elif selected_format.get("abr"):
             abr_val = selected_format.get("abr")
             if isinstance(abr_val, (int, float)):
@@ -1401,7 +1424,8 @@ def combine_video_audio_queued():
 
         # Extract other relevant info, preferring details from the format objects
         # Fallback to older direct parameters if needed, though ideally they become redundant
-        raw_video_resolution = video_format_details.get("quality") or video_format_details.get("height")
+        # Prefer height: "quality" is a display label and may carry a suffix such as "(AI-upscaled)"
+        raw_video_resolution = video_format_details.get("height") or video_format_details.get("quality")
         if isinstance(raw_video_resolution, int):  # if it's height like 1080
             raw_video_resolution = f"{raw_video_resolution}p"
         elif not isinstance(raw_video_resolution, str):  # Ensure it's a string or empty
@@ -1427,6 +1451,8 @@ def combine_video_audio_queued():
                 )  # keep original if it ended with p, else empty
         if not video_resolution:  # final fallback
             video_resolution = ""  # Use empty string for no resolution
+        if video_resolution and video_format_details.get("upscaled"):
+            video_resolution += f" {UPSCALED_LABEL}"
 
         if not all([url, video_format_id, audio_format_id]):
             return (
