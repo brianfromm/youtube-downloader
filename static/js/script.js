@@ -190,7 +190,7 @@ function addCombinedSection(videoFormats, audioFormats) {
         </div>
         <div class="phase-item" data-phase="combining"${hiddenUnlessConvert}>
             <span class="phase-icon">⏳</span>
-            <span class="phase-label">Combining:</span>
+            <span class="phase-label">Converting:</span>
             <span class="phase-status">Waiting...</span>
             <div class="progress-bar-bg" style="display: none;">
                 <div class="progress-bar-fill" style="width: 0%"></div>
@@ -408,7 +408,7 @@ function initializeQueuedState(buttonElement, hasMultiPhase = false) {
     const statusSpan = progressContainer.querySelector(".download-status");
     const progressBar = progressContainer.querySelector(".progress-bar-fill");
     if (statusSpan) {
-      statusSpan.textContent = "Queued (0%)";
+      statusSpan.textContent = "Queued...";
     }
     if (progressBar) {
       progressBar.style.width = "0%";
@@ -540,6 +540,20 @@ function attachCancelHandler(
 }
 
 // --- Task Polling Function ---
+// "45% · about 2 min left" — percentage plus the server's time estimate when it has one.
+function progressText(data, fallback = "In progress...") {
+  if (!data.progress_percent) return fallback;
+  const pct = data.progress_percent.toFixed(0) + "%";
+  return data.eta_text ? `${pct} · ${data.eta_text}` : pct;
+}
+
+// Text for a task that is waiting for the single worker.
+function waitingText(data) {
+  const ahead = data.downloads_ahead || 0;
+  if (ahead === 0) return "Starting...";
+  return `Waiting for ${ahead} download${ahead === 1 ? "" : "s"} ahead...`;
+}
+
 function pollTaskStatus(
   statusUrl,
   buttonElement,
@@ -625,8 +639,17 @@ function pollTaskStatus(
       }
 
       if (data.status === "queued") {
-        // Queued state - progress UI already shows "Queued", button shows "Cancel"
-        // Nothing to do here, just continue polling
+        // Show how many downloads are ahead of this one (single worker)
+        const pc = buttonElement.progressContainer;
+        if (pc) {
+          const firstStatus =
+            pc.querySelector('[data-phase="video"] .phase-status') ||
+            pc.querySelector(".download-status");
+          if (firstStatus) firstStatus.textContent = waitingText(data);
+          pc.querySelectorAll(
+            '[data-phase="audio"] .phase-status, [data-phase="combining"] .phase-status'
+          ).forEach((el) => (el.textContent = "Waiting..."));
+        }
       } else if (data.status === "processing") {
         // Update progress display
         if (buttonElement.progressContainer) {
@@ -670,18 +693,22 @@ function pollTaskStatus(
             const audioFill = audioPhase.querySelector(".progress-bar-fill");
 
             // Update phases based on current state
-            if (phase.includes("downloading_combined")) {
+            if (phase === "") {
+              // Worker has started but yt-dlp is still fetching video info
+              videoPhase.querySelector(".phase-status").textContent =
+                "Preparing...";
+              audioPhase.querySelector(".phase-status").textContent = "Waiting...";
+              combiningPhase.querySelector(".phase-status").textContent =
+                "Waiting...";
+            } else if (phase.includes("downloading_combined")) {
               // Direct merge: yt-dlp downloads and merges in one step
               // Show a single simplified progress bar using the video phase element
               const percent = data.progress_percent || 0;
               videoPhase.querySelector(".phase-label").textContent =
                 "Downloading:";
               videoPhase.querySelector(".phase-icon").textContent = "⏳";
-              videoPhase.querySelector(".phase-status").textContent = `${
-                data.progress_percent
-                  ? data.progress_percent.toFixed(0) + "%"
-                  : "In progress..."
-              }`;
+              videoPhase.querySelector(".phase-status").textContent =
+                progressText(data);
               videoProgress.style.display = "block";
               videoFill.style.width = percent + "%";
               audioPhase.style.display = "none";
@@ -693,16 +720,15 @@ function pollTaskStatus(
               combiningPhase.style.display = "";
               videoPhase.querySelector(".phase-label").textContent = "Video:";
               videoPhase.querySelector(".phase-icon").textContent = "⏳";
-              videoPhase.querySelector(".phase-status").textContent = `${
-                data.progress_percent
-                  ? data.progress_percent.toFixed(0) + "%"
-                  : "In progress..."
-              }`;
+              videoPhase.querySelector(".phase-status").textContent =
+                progressText(data);
               videoProgress.style.display = "block";
               videoFill.style.width = percent + "%";
               audioPhase.querySelector(".phase-icon").textContent = "⏳";
+              // Between the video finishing and audio bytes arriving, yt-dlp is
+              // still setting up the audio download
               audioPhase.querySelector(".phase-status").textContent =
-                "Waiting...";
+                phase === "downloading_video_complete" ? "Preparing..." : "Waiting...";
               audioProgress.style.display = "none";
               combiningPhase.querySelector(".phase-icon").textContent = "⏳";
               combiningPhase.querySelector(".phase-status").textContent =
@@ -715,11 +741,8 @@ function pollTaskStatus(
                 "Downloaded";
               videoProgress.style.display = "none";
               audioPhase.querySelector(".phase-icon").textContent = "⏳";
-              audioPhase.querySelector(".phase-status").textContent = `${
-                data.progress_percent
-                  ? data.progress_percent.toFixed(0) + "%"
-                  : "In progress..."
-              }`;
+              audioPhase.querySelector(".phase-status").textContent =
+                progressText(data);
               audioProgress.style.display = "block";
               audioFill.style.width = percent + "%";
               combiningPhase.querySelector(".phase-icon").textContent = "⏳";
@@ -738,11 +761,8 @@ function pollTaskStatus(
               combiningPhase.querySelector(".phase-icon").textContent = "⏳";
               combiningProgress.style.display = "block";
               combiningFill.style.width = (data.progress_percent || 0) + "%";
-              combiningPhase.querySelector(".phase-status").textContent = `${
-                data.progress_percent
-                  ? data.progress_percent.toFixed(0) + "%"
-                  : "0%"
-              }`;
+              combiningPhase.querySelector(".phase-status").textContent =
+                progressText(data, "Starting...");
             }
 
             // Attach cancel handler during processing
@@ -767,11 +787,14 @@ function pollTaskStatus(
               if (iconSpan) iconSpan.textContent = "🔄";
               if (statusSpan) statusSpan.textContent = "In progress...";
               if (progressFill) progressFill.style.width = "100%";
+            } else if (!data.phase) {
+              // Worker has started but yt-dlp is still fetching video info
+              if (statusSpan) statusSpan.textContent = "Preparing...";
             } else {
               // Standard downloading progress
               if (labelSpan) labelSpan.textContent = "Downloading:";
               if (iconSpan) iconSpan.textContent = "🔄";
-              if (statusSpan) statusSpan.textContent = `${percent.toFixed(0)}%`;
+              if (statusSpan) statusSpan.textContent = progressText(data, "0%");
               if (progressFill) progressFill.style.width = `${percent}%`;
             }
 
