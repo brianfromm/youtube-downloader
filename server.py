@@ -302,6 +302,21 @@ def channel_label(channels: int | None) -> str:
     return {6: "5.1", 8: "7.1"}.get(channels or 0, "")
 
 
+def remove_partial_outputs(final_path: str) -> None:
+    """Delete a cancelled task's leftovers, e.g. "Title (720p) [ab12cd34].f232.mp4.part".
+
+    Matches by name prefix (not glob: titles and the "[id]" suffix contain glob
+    characters). The task-id suffix makes the prefix unique to this task.
+    """
+    folder = os.path.dirname(final_path)
+    stem = os.path.splitext(os.path.basename(final_path))[0]
+    with suppress(FileNotFoundError):
+        for name in os.listdir(folder):
+            if name.startswith(stem + "."):
+                with suppress(OSError):
+                    os.remove(os.path.join(folder, name))
+
+
 def create_descriptive_filename(
     video_title: str, task_id: str, file_extension: str = "mp4", quality_info: str | None = None
 ) -> str:
@@ -417,12 +432,14 @@ def schedule_cleanup() -> None:
 
 def _update_progress(task_id: str, progress_data: dict[str, Any], phase: str = "downloading") -> None:
     """Update task progress from yt-dlp progress hooks"""
-    try:
-        # Check if task has been cancelled - abort download immediately
-        if task_id in cancelled_tasks:
-            app.logger.info(f"🚫 Task {task_id} cancelled during {phase}, aborting yt-dlp download")
-            raise Exception(f"Task {task_id} cancelled by user")
+    # Check if task has been cancelled - abort download immediately. This must stay
+    # outside the try below: that except logs and swallows errors, which used to swallow
+    # the cancellation too, so cancelled downloads kept running to completion.
+    if task_id in cancelled_tasks:
+        app.logger.info(f"🚫 Task {task_id} cancelled during {phase}, aborting yt-dlp download")
+        raise Exception(f"Task {task_id} cancelled by user")
 
+    try:
         status = progress_data.get("status")
 
         format_id = str((progress_data.get("info_dict") or {}).get("format_id", ""))
@@ -1225,6 +1242,7 @@ def _perform_combination_task(task_details):  # Renamed from _perform_actual_com
         # Check if task was cancelled
         if "cancelled by user" in str(e_yt_dlp_combine):
             app.logger.info(f"🚫 Task {task_id}: yt-dlp download cancelled, stopping processing")
+            remove_partial_outputs(final_output_path)
             cancelled_tasks.discard(task_id)  # Clean up cancelled set
             return  # Exit early, status already set to "cancelled"
 
@@ -1524,6 +1542,8 @@ def _perform_individual_download(task_details):
         # Check if task was cancelled
         if "cancelled by user" in str(e):
             app.logger.info(f"🚫 Task {task_id}: Individual download cancelled, stopping processing")
+            if "on_disk_filepath_final_target" in locals():
+                remove_partial_outputs(on_disk_filepath_final_target)
             cancelled_tasks.discard(task_id)  # Clean up cancelled set
             return  # Exit early, status already set to "cancelled"
 
