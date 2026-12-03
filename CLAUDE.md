@@ -131,7 +131,7 @@ For videos where YouTube enforces SABR streaming, the application uses:
 
 - **bgutil service**: Generates PO (Proof of Origin) tokens
 - **bgutil-ytdlp-pot-provider**: yt-dlp plugin that fetches tokens from bgutil
-- **mweb client**: Mobile web client that works with PO tokens
+- **Default player clients**: yt-dlp picks the clients; do not pin one (a pinned mweb client went SABR-only and lost all DASH formats)
 - **Node.js runtime**: Required for JavaScript challenge solving
 
 The bgutil service runs as a separate container and is required for downloading DASH formats (high-quality audio/video) from certain videos.

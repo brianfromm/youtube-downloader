@@ -32,13 +32,17 @@ def get_ytdlp_base_opts():
 
     These options enable downloading from videos that enforce SABR streaming by:
     - Using Node.js for JavaScript challenge solving
-    - Using the mweb (mobile web) client which works with PO tokens
     - Configuring the bgutil plugin to fetch PO tokens from the bgutil server
+
+    The player client is deliberately left to yt-dlp's defaults. Pinning a single
+    client (formerly mweb) breaks whenever YouTube serves that client SABR-only
+    responses, which drops every DASH format; yt-dlp updates its default client
+    set as YouTube changes, and the bgutil plugin supplies tokens to any client
+    that needs one.
     """
     return {
         "js_runtimes": {"node": {}},  # Enable Node.js for JS challenge solving
         "extractor_args": {
-            "youtube": {"player_client": ["mweb"]},
             "youtubepot-bgutilhttp": {"base_url": [BGUTIL_BASE_URL]},
         },
     }
@@ -532,6 +536,18 @@ def extract_video_info():
                     }
                     # Skip storyboards early
                     if fmt.get("format_note") == "storyboard" or fmt.get("ext") == "mhtml":
+                        continue
+
+                    # Skip formats whose codecs yt-dlp cannot identify (e.g. IAMF immersive
+                    # audio). They would be misclassified as audio-only and routed to an FFmpeg
+                    # transcode that may not decode them. HLS streams are exempt: their codecs
+                    # are often unreported but they are handled below.
+                    if (
+                        fmt.get("acodec") is None
+                        and fmt.get("vcodec") is None
+                        and format_entry["protocol"] not in ["m3u8", "m3u8_native"]
+                    ):
+                        app.logger.debug(f"⏭️ Skipping format {format_entry['format_id']}: unknown codecs")
                         continue
 
                     vcodec_val = format_entry["vcodec"]  # Uses 'none' if original was None/missing
@@ -1418,8 +1434,11 @@ def combine_video_audio_queued():
                 400,
             )
 
-        video_format_id = str(video_format_id).split("-")[0]
-        audio_format_id = str(audio_format_id).split("-")[0]
+        # Pass format IDs through unchanged. Suffixed IDs (e.g. "248-sr", "251-drc")
+        # are distinct formats; stripping the suffix requests a different format that
+        # may not exist in this session.
+        video_format_id = str(video_format_id)
+        audio_format_id = str(audio_format_id)
 
         task_id = str(uuid.uuid4())
         task_details = {
