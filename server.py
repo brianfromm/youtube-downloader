@@ -97,7 +97,48 @@ PROCESSED_FILES_DIR = os.path.join(os.getcwd(), "processed_files")
 _queue_lock = threading.Lock()
 _waiting_task_ids: list[str] = []
 _running_task_id: str | None = None
+
+# For a direct merge, yt-dlp downloads video then audio, each reporting its own 0-100%.
+# Map each format_id to its (start, span) share of one overall bar so it runs 0-100 once.
+_stream_shares: dict[str, dict[str, tuple[float, float]]] = {}
 # --- End Task Queue Setup ---
+
+
+def _estimated_bytes(fmt: dict[str, Any], duration: float) -> float:
+    """Rough size of a format: its listed size ("27.6 MB"), else bitrate x duration."""
+    size_text = str(fmt.get("filesize") or "")
+    match = re.match(r"([\d.]+) MB", size_text)
+    if match:
+        return float(match.group(1)) * 1024 * 1024
+    kbps = fmt.get("tbr") or fmt.get("abr") or 0
+    return float(kbps) * 125 * (duration or 0)  # kbps -> bytes/s
+
+
+def set_stream_shares(task_id: str, video_fmt: dict, audio_fmt: dict, duration: float) -> None:
+    """Split one progress bar between the video and audio downloads by expected size."""
+    video_bytes = _estimated_bytes(video_fmt, duration)
+    audio_bytes = _estimated_bytes(audio_fmt, duration)
+    total = video_bytes + audio_bytes
+    video_share = video_bytes / total if total > 0 else 0.9
+    _stream_shares[task_id] = {
+        str(video_fmt.get("format_id")): (0.0, video_share),
+        str(audio_fmt.get("format_id")): (video_share, 1.0 - video_share),
+    }
+
+
+def _stream_fraction(progress_data: dict[str, Any]) -> float:
+    """Fraction of the current stream downloaded, 0-1.
+
+    HLS streams arrive in fragments and yt-dlp re-estimates their total size after each
+    one, so bytes/total jumps backwards; fragments done / fragment count only goes up.
+    """
+    fragment_count = progress_data.get("fragment_count")
+    fragment_index = progress_data.get("fragment_index")
+    if fragment_count and fragment_index is not None:
+        return min(1.0, fragment_index / fragment_count)
+    downloaded = progress_data.get("downloaded_bytes", 0) or 0
+    total = progress_data.get("total_bytes") or progress_data.get("total_bytes_estimate") or 0
+    return min(1.0, downloaded / total) if total > 0 else 0.0
 
 
 def enqueue_task(task_details: dict[str, Any], initial_status: dict[str, Any]) -> None:
@@ -304,19 +345,24 @@ def _update_progress(task_id: str, progress_data: dict[str, Any], phase: str = "
 
         status = progress_data.get("status")
 
+        format_id = str((progress_data.get("info_dict") or {}).get("format_id", ""))
+        share = _stream_shares.get(task_id, {}).get(format_id)
+
         if status == "downloading":
             downloaded = progress_data.get("downloaded_bytes", 0)
             total = progress_data.get("total_bytes") or progress_data.get("total_bytes_estimate", 0)
             speed = progress_data.get("speed", 0)
             eta = progress_data.get("eta", 0)
 
-            # Calculate percentage
-            progress_percent = 0
-            if total and total > 0:
-                progress_percent = min(100, (downloaded / total) * 100)
+            fraction = _stream_fraction(progress_data)
+            if share:  # one stream of a direct merge: place it within the overall bar
+                fraction = share[0] + share[1] * fraction
+            progress_percent = fraction * 100
 
-            # Get current status or create new one
             current_status = task_statuses.get(task_id, {})
+            # Never move backwards within a step; absorbs any remaining estimate noise
+            if current_status.get("phase") == phase:
+                progress_percent = max(progress_percent, current_status.get("progress_percent") or 0)
             current_status.update(
                 {
                     "status": "processing",
@@ -326,7 +372,6 @@ def _update_progress(task_id: str, progress_data: dict[str, Any], phase: str = "
                     "total_bytes": total,
                     "speed_bytes_per_sec": speed or 0,
                     "eta_seconds": eta or 0,
-                    "eta_text": format_eta(eta),
                     "message": f"{phase.replace('_', ' ').title()}: {progress_percent:.1f}%",
                 }
             )
@@ -336,6 +381,14 @@ def _update_progress(task_id: str, progress_data: dict[str, Any], phase: str = "
 
         elif status == "finished":
             current_status = task_statuses.get(task_id, {})
+            if share and share[0] + share[1] < 0.999:
+                # First stream of a direct merge finished; the overall download continues
+                current_status.update(
+                    {"status": "processing", "phase": phase, "progress_percent": round((share[0] + share[1]) * 100, 1)}
+                )
+                task_statuses[task_id] = current_status
+                COMPLETED_TASKS[task_id] = current_status
+                return
             current_status.update(
                 {
                     "status": "processing",
@@ -1054,8 +1107,12 @@ def _perform_combination_task(task_details):  # Renamed from _perform_actual_com
             }
         # app.logger.info(f"Task {task_id}: Using yt-dlp opts: {ydl_opts_combine}") # Removed for brevity
 
-        with yt_dlp.YoutubeDL(ydl_opts_combine) as ydl:
-            ydl.download([clean_url])
+        set_stream_shares(task_id, video_format_details, audio_format_details, video_duration)
+        try:
+            with yt_dlp.YoutubeDL(ydl_opts_combine) as ydl:
+                ydl.download([clean_url])
+        finally:
+            _stream_shares.pop(task_id, None)
 
         # If download completes without error, this path is taken by 'else' block.
 
