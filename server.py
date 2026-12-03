@@ -1,3 +1,4 @@
+import copy
 import logging
 import os
 import queue
@@ -102,6 +103,68 @@ _running_task_id: str | None = None
 # Map each format_id to its (start, span) share of one overall bar so it runs 0-100 once.
 _stream_shares: dict[str, dict[str, tuple[float, float]]] = {}
 # --- End Task Queue Setup ---
+
+
+# --- Video info cache ---
+# /extract already fetches everything a download needs. Re-fetching it per download cost
+# ~7s of "Preparing..." each time (twice for a conversion), so downloads reuse it.
+#
+# The cached info must be UNPROCESSED (extract_info(..., process=False)): reprocessing
+# info that yt-dlp already processed gets HTTP 403 from YouTube, while unprocessed info
+# downloads fine from any YoutubeDL instance. Format URLs stay valid for hours; the TTL
+# keeps well inside that, and a download that fails on cached info retries once fresh.
+INFO_CACHE_TTL_SECONDS = 20 * 60
+INFO_CACHE_MAX_ENTRIES = 16
+_info_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+_info_cache_lock = threading.Lock()
+
+
+def cache_video_info(url: str, raw_info: dict[str, Any]) -> None:
+    """Store unprocessed extractor output for later downloads of the same URL."""
+    entry = (time.time(), copy.deepcopy(raw_info))
+    with _info_cache_lock:
+        _info_cache[url] = entry
+        while len(_info_cache) > INFO_CACHE_MAX_ENTRIES:
+            oldest = min(_info_cache, key=lambda k: _info_cache[k][0])
+            del _info_cache[oldest]
+
+
+def _get_cached_video_info(url: str) -> dict[str, Any] | None:
+    """A private copy of fresh cached info (processing mutates it), or None."""
+    with _info_cache_lock:
+        entry = _info_cache.get(url)
+        if entry and time.time() - entry[0] < INFO_CACHE_TTL_SECONDS:
+            return copy.deepcopy(entry[1])
+        _info_cache.pop(url, None)
+        return None
+
+
+def _fetch_video_info(url: str) -> dict[str, Any]:
+    """Fetch unprocessed info from YouTube, cache it, and return a private copy."""
+    opts = {"quiet": True, "no_warnings": True, "socket_timeout": 300, **get_ytdlp_base_opts()}
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        raw_info = ydl.extract_info(url, download=False, process=False)
+    cache_video_info(url, raw_info)
+    return copy.deepcopy(raw_info)
+
+
+def download_with_video_info(ydl_opts: dict[str, Any], url: str, task_id: str) -> None:
+    """Download per ydl_opts (format, outtmpl, hooks), reusing cached video info when fresh."""
+    info = _get_cached_video_info(url)
+    from_cache = info is not None
+    if info is None:
+        info = _fetch_video_info(url)
+    try:
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            ydl.process_ie_result(info, download=True)
+    except Exception as e:
+        if not from_cache or "cancelled by user" in str(e):
+            raise
+        app.logger.warning(f"🔁 Task {task_id}: download from cached info failed ({e!s}); retrying with fresh info")
+        with _info_cache_lock:
+            _info_cache.pop(url, None)
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            ydl.process_ie_result(_fetch_video_info(url), download=True)
 
 
 def _estimated_bytes(fmt: dict[str, Any], duration: float) -> float:
@@ -638,7 +701,11 @@ def extract_video_info():
             **get_ytdlp_base_opts(),
         }
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(clean_url, download=False)
+            # Fetch unprocessed info and cache it for downloads (see download_with_video_info),
+            # then process a copy for the format list, as extract_info would have done.
+            raw_info = ydl.extract_info(clean_url, download=False, process=False)
+            cache_video_info(clean_url, raw_info)
+            info = ydl.process_ie_result(copy.deepcopy(raw_info), download=False)
 
             # Removed verbose raw format logging block
 
@@ -878,9 +945,8 @@ def _manual_combine_for_worker(
             "progress_hooks": [lambda d: _update_progress(task_id, d, phase="downloading_video")],
             **get_ytdlp_base_opts(),
         }
-        with yt_dlp.YoutubeDL(ydl_video_opts) as ydl:
-            app.logger.info(f"⏬ Task {task_id}: Downloading video for manual combine...")
-            ydl.download([clean_url])
+        app.logger.info(f"⏬ Task {task_id}: Downloading video for manual combine...")
+        download_with_video_info(ydl_video_opts, clean_url, task_id)
         if not os.path.exists(video_path):
             raise Exception(f"Video download failed for manual combine: {video_path} not found.")
         app.logger.info(f"✅ Task {task_id}: Video download complete: {video_path}")
@@ -896,9 +962,8 @@ def _manual_combine_for_worker(
             "progress_hooks": [lambda d: _update_progress(task_id, d, phase="downloading_audio")],
             **get_ytdlp_base_opts(),
         }
-        with yt_dlp.YoutubeDL(ydl_audio_opts) as ydl:
-            app.logger.info(f"⏬ Task {task_id}: Downloading audio for manual combine...")
-            ydl.download([clean_url])
+        app.logger.info(f"⏬ Task {task_id}: Downloading audio for manual combine...")
+        download_with_video_info(ydl_audio_opts, clean_url, task_id)
         if not os.path.exists(audio_path):
             raise Exception(f"Audio download failed for manual combine: {audio_path} not found.")
         app.logger.info(f"✅ Task {task_id}: Audio download complete: {audio_path}")
@@ -1109,8 +1174,7 @@ def _perform_combination_task(task_details):  # Renamed from _perform_actual_com
 
         set_stream_shares(task_id, video_format_details, audio_format_details, video_duration)
         try:
-            with yt_dlp.YoutubeDL(ydl_opts_combine) as ydl:
-                ydl.download([clean_url])
+            download_with_video_info(ydl_opts_combine, clean_url, task_id)
         finally:
             _stream_shares.pop(task_id, None)
 
@@ -1359,8 +1423,7 @@ def _perform_individual_download(task_details):
         )
         # app.logger.debug(f"Task {task_id}: yt-dlp options: {ydl_opts}") # Removed for brevity
 
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl_downloader:
-            ydl_downloader.download([video_url])  # yt-dlp uses the main video URL to fetch the specific format
+        download_with_video_info(ydl_opts, clean_youtube_url(video_url), task_id)
 
         # After download, check for the double-extension file if HLS audio was processed
         if (
