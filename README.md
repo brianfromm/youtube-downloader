@@ -7,7 +7,7 @@ This project started from a need to occasionally download videos without relying
 ## Features
 
 - **Video Analysis:** View title, duration, uploader, view count, and upload date with thumbnail preview.
-- **Format Selection:** Browse all available streams categorized by type (Video+Audio, Video-Only, Audio-Only).
+- **Format Selection:** Browse all available streams categorized by type (Video+Audio, Video-Only, Audio-Only), labeled with codec (H.264, VP9, AV1) and surround audio (5.1).
 - **High-Quality Combined Downloads:** Select a video-only stream and the best audio to be combined into a single MP4.
 - **Real-Time Progress:** A single progress bar for fast merges, or Video → Audio → Converting for downloads that need H.264 conversion, with queue position and time remaining. Cancellable at any time.
 - **URL Compatibility:** Supports `youtube.com/watch?v=`, `youtu.be/`, `/live/`, `/shorts/`, `/embed/`, `/v/`, and `m.youtube.com` URLs.
@@ -34,6 +34,8 @@ A brief overview of the key files and directories:
   - `youtube-downloader.html`: The main HTML file for the web interface.
 - `.github/workflows/`: GitHub Actions automation.
   - `docker-build.yml`: Automated builds and weekly dependency updates.
+  - `lint.yml`: Ruff lint and format checks on every push and pull request.
+  - `release.yml`: Semantic versioning and release notes from commit messages.
 - `static/`: Contains static assets.
   - `css/styles.css`: CSS stylesheets.
   - `js/script.js`: JavaScript code.
@@ -41,7 +43,9 @@ A brief overview of the key files and directories:
 - `docker-compose.yml`: Base Compose file, deployed to servers as-is.
 - `docker-compose.dev.yml`: Local overlay that builds from source.
 - `requirements.txt`: Python dependencies.
-- `start.sh`: Script to start the application (dev or prod server) inside Docker.
+- `requirements-dev.txt`: Development tools (ruff, pylint, mypy).
+- `pyproject.toml`: Ruff configuration.
+- `start.sh`: Starts the application with Gunicorn (or the Flask dev server), locally or inside Docker.
 - `processed_files/`: Directory where processed video/audio files are stored with descriptive names (auto-cleaned after 7 days).
 
 ## Prerequisites
@@ -150,16 +154,19 @@ HOST_PORT=8080 # Standard host mapping for this service
 
    ```bash
    # One-time setup
-   cd /tmp
+   mkdir -p ~/.local/share
+   cd ~/.local/share
    git clone https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git bgutil-server
    cd bgutil-server/server
    npm install && npx tsc
 
    # Start the server (run in a separate terminal)
-   node /tmp/bgutil-server/server/build/main.js
+   node ~/.local/share/bgutil-server/server/build/main.js
    ```
 
-   The server runs on `http://127.0.0.1:4416`. The app gracefully degrades if it's not available.
+   The server runs on `http://127.0.0.1:4416`; check it with `curl -s http://127.0.0.1:4416/ping`. The app still runs without it, but most videos then show only a single low-resolution format.
+
+   Don't install it under `/tmp`: macOS clears `/tmp` periodically, and the formats disappear with no obvious cause.
 
 6. **Run the app (in another terminal):**
 
@@ -220,8 +227,8 @@ HOST_PORT=8080 # Standard host mapping for this service
    - **High Quality Combined:** Choose a video resolution to combine with the best audio. Each option shows up front whether it is a fast merge (**Download**) or needs conversion to H.264 so it plays everywhere (**Convert & Download**, slower). Progress shows a single bar for fast merges, or Video → Audio → Converting with time remaining for conversions, and the download starts automatically once the file is ready.
    - **Video + Audio (Direct Download):** Direct download for formats that already include audio, with a streamlined single progress bar.
    - **Video Only / Audio Only:** Direct download for specific video or audio streams with single progress bar.
-5. Click the "Download" or "Combine & Download" button for your desired format. The button will immediately change to "Cancel" and show a progress section indicating the current status (Queued, Downloading, Processing, etc.) with real-time progress tracking.
-6. **Cancel anytime:** Click the "Cancel" button to stop a queued or in-progress download. A confirmation dialog will appear to confirm your choice. Cancelled tasks automatically reset after 3 seconds, allowing you to try again.
+5. Click the "Download" or "Convert & Download" button for your desired format. The button will immediately change to "Cancel" and show a progress section with the current status: how many downloads are ahead of yours in the queue, then real-time progress for each stage.
+6. **Cancel anytime:** Click the "Cancel" button to stop a queued or in-progress download. A confirmation dialog will appear to confirm your choice. The download stops right away, its partial files are removed, and the button resets after 3 seconds so you can try again.
 7. **Automatic retry:** If a download fails, the error message will display for 5 seconds before automatically resetting the button for easy retry.
 8. Once server-side processing is complete, the file download will begin automatically in your browser.
 
