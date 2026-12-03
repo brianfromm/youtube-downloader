@@ -146,9 +146,15 @@ function addCombinedSection(videoFormats, audioFormats) {
     const videoQualityDisplay = `${
       videoFormat.quality || videoFormat.height + "p" || "Unknown Video"
     }`;
+    // The server decides up front whether this pairing merges as-is or needs an
+    // FFmpeg conversion (combine_mode), so the button and progress UI match what
+    // will actually happen instead of switching after the task starts.
+    const isDirect = videoFormat.combine_mode === "direct";
     const codecInfo = `Video: ${videoFormat.width || "?"}x${
       videoFormat.height || "?"
     } + Best Available Audio`;
+    const buttonLabel = isDirect ? "⬇ Download" : "🔄 Convert & Download";
+    const hiddenUnlessConvert = isDirect ? ' style="display: none;"' : "";
 
     const qualityText = `${
       videoFormat.quality || videoFormat.height + "p" || "Unknown"
@@ -161,20 +167,20 @@ function addCombinedSection(videoFormats, audioFormats) {
         </div>
         <div style="display: flex; gap: 8px;">
             <button class="download-btn" style="background: linear-gradient(135deg, #a569bd, #8e44ad);">
-                ⚡ Combine & Download
+                ${buttonLabel}
             </button>
         </div>
     </div>
     <div class="progress-container" style="display: none;">
         <div class="phase-item" data-phase="video">
             <span class="phase-icon">⏳</span>
-            <span class="phase-label">Video:</span>
+            <span class="phase-label">${isDirect ? "Downloading:" : "Video:"}</span>
             <span class="phase-status">Waiting...</span>
             <div class="progress-bar-bg" style="display: none;">
                 <div class="progress-bar-fill" style="width: 0%"></div>
             </div>
         </div>
-        <div class="phase-item" data-phase="audio">
+        <div class="phase-item" data-phase="audio"${hiddenUnlessConvert}>
             <span class="phase-icon">⏳</span>
             <span class="phase-label">Audio:</span>
             <span class="phase-status">Waiting...</span>
@@ -182,7 +188,7 @@ function addCombinedSection(videoFormats, audioFormats) {
                 <div class="progress-bar-fill" style="width: 0%"></div>
             </div>
         </div>
-        <div class="phase-item" data-phase="combining">
+        <div class="phase-item" data-phase="combining"${hiddenUnlessConvert}>
             <span class="phase-icon">⏳</span>
             <span class="phase-label">Combining:</span>
             <span class="phase-status">Waiting...</span>
