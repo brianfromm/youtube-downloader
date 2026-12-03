@@ -121,6 +121,19 @@ def is_ai_upscaled(fmt: dict) -> bool:
     return str(fmt.get("format_id", "")).endswith("-sr") or UPSCALED_LABEL in (fmt.get("format_note") or "")
 
 
+def is_direct_merge_compatible(video_fmt: dict, audio_fmt: dict) -> bool:
+    """True when video+audio can be merged into MP4 without re-encoding (H.264 MP4 + AAC M4A/MP4).
+
+    Single source of truth for both /extract (so the UI can label each option up front)
+    and the combine worker (which routes everything else to the FFmpeg transcode path).
+    """
+    vcodec = video_fmt.get("vcodec") or ""
+    acodec = audio_fmt.get("acodec") or ""
+    video_ok = vcodec.startswith("avc1") and video_fmt.get("ext") == "mp4"
+    audio_ok = (acodec == "aac" or acodec.startswith("mp4a")) and audio_fmt.get("ext") in ("m4a", "mp4")
+    return video_ok and audio_ok
+
+
 def create_descriptive_filename(
     video_title: str, task_id: str, file_extension: str = "mp4", quality_info: str | None = None
 ) -> str:
@@ -675,11 +688,23 @@ def extract_video_info():
                     }
                     audio_only_formats.append(mp3_option)
 
+            # The combined section pairs every video with the best (non-MP3) audio, so the
+            # merge path for each option is known now. Keep one format per height, preferring
+            # one that merges without re-encoding, and tag it so the UI can say up front
+            # whether the download is a fast merge or a slow conversion.
+            best_audio_for_combine = next((f for f in audio_only_formats if f.get("protocol") != "conversion"), None)
             unique_resolutions = {}
             for fmt in video_only_formats:
                 height = fmt.get("height")
-                # Add format if height exists and is not already in our collection
-                if height and height not in unique_resolutions:
+                if not height:
+                    continue
+                fmt["combine_mode"] = (
+                    "direct"
+                    if best_audio_for_combine and is_direct_merge_compatible(fmt, best_audio_for_combine)
+                    else "transcode"
+                )
+                current = unique_resolutions.get(height)
+                if current is None or (current["combine_mode"] != "direct" and fmt["combine_mode"] == "direct"):
                     unique_resolutions[height] = fmt
 
             sorted_heights = sorted(unique_resolutions.keys(), reverse=True)
@@ -916,14 +941,7 @@ def _perform_combination_task(task_details):  # Renamed from _perform_actual_com
         audio_acodec = audio_format_details.get("acodec", "")
         audio_ext = audio_format_details.get("ext", "")
 
-        is_video_compatible = video_vcodec and video_vcodec.startswith("avc1") and video_ext == "mp4"
-        is_audio_compatible = (
-            audio_acodec
-            and (audio_acodec == "aac" or audio_acodec.startswith("mp4a"))
-            and (audio_ext == "m4a" or audio_ext == "mp4")
-        )
-
-        if is_video_compatible and is_audio_compatible:
+        if is_direct_merge_compatible(video_format_details, audio_format_details):
             compatible_for_direct_merge = True
             # Signal to frontend immediately so it can show the right progress UI
             current_status = task_statuses.get(task_id, {})
