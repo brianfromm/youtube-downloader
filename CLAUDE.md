@@ -123,7 +123,7 @@ FORWARDED_ALLOW_IPS=127.0.0.1
 - In-memory task queue (requires single worker)
 - Background worker thread for processing
 - Dual codec support (direct merge + FFmpeg transcode)
-- Mobile-responsive UI with real-time progress tracking (Video → Audio → Combining)
+- Mobile-responsive UI with real-time progress: a single bar for fast merges, Video → Audio → Converting for H.264 conversions, plus queue position and time remaining
 
 ## PO Token Integration (SABR Workaround)
 

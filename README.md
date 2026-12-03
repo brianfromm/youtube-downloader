@@ -9,7 +9,7 @@ This project started from a need to occasionally download videos without relying
 - **Video Analysis:** View title, duration, uploader, view count, and upload date with thumbnail preview.
 - **Format Selection:** Browse all available streams categorized by type (Video+Audio, Video-Only, Audio-Only).
 - **High-Quality Combined Downloads:** Select a video-only stream and the best audio to be combined into a single MP4.
-- **Real-Time Progress:** Visual progress bars with phase indicators (Video → Audio → Combining) and cancellable at any time.
+- **Real-Time Progress:** A single progress bar for fast merges, or Video → Audio → Converting for downloads that need H.264 conversion, with queue position and time remaining. Cancellable at any time.
 - **URL Compatibility:** Supports `youtube.com/watch?v=`, `youtu.be/`, `/live/`, `/shorts/`, `/embed/`, `/v/`, and `m.youtube.com` URLs.
 - **Mobile-Responsive UI:** Fully optimized for mobile devices with touch-friendly controls.
 - **Background Processing:** Async task queue with automatic file cleanup (7 days) and descriptive filenames.
@@ -217,7 +217,7 @@ HOST_PORT=8080 # Standard host mapping for this service
 2. Paste a YouTube video URL (e.g., `https://www.youtube.com/watch?v=dQw4w9WgXcQ`, `https://youtu.be/dQw4w9WgXcQ`, or `https://www.youtube.com/live/dQw4w9WgXcQ`) into the input field.
 3. Click "Analyze Video".
 4. The application will display video details and a list of available download formats.
-   - **High Quality Combined:** Choose a video resolution to combine with the best audio. The button will show processing status with a multi-phase progress bar (Video → Audio → Combining), and the download will start automatically once the file is ready.
+   - **High Quality Combined:** Choose a video resolution to combine with the best audio. Each option shows up front whether it is a fast merge (**Download**) or needs conversion to H.264 so it plays everywhere (**Convert & Download**, slower). Progress shows a single bar for fast merges, or Video → Audio → Converting with time remaining for conversions, and the download starts automatically once the file is ready.
    - **Video + Audio (Direct Download):** Direct download for formats that already include audio, with a streamlined single progress bar.
    - **Video Only / Audio Only:** Direct download for specific video or audio streams with single progress bar.
 5. Click the "Download" or "Combine & Download" button for your desired format. The button will immediately change to "Cancel" and show a progress section indicating the current status (Queued, Downloading, Processing, etc.) with real-time progress tracking.
