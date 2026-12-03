@@ -6,6 +6,29 @@ const videoInfo = document.getElementById("videoInfo");
 const formatList = document.getElementById("formatList");
 const clearInputIcon = document.getElementById("clearInputIcon");
 
+// Escape text from YouTube or the server before it goes into innerHTML, so a video
+// title like "<img src=x onerror=...>" is shown as text instead of run as markup.
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+// "20091025" -> "Oct 25, 2009"; anything else is returned unchanged.
+function formatUploadDate(yyyymmdd) {
+  const m = /^(\d{4})(\d{2})(\d{2})$/.exec(String(yyyymmdd || ""));
+  if (!m) return yyyymmdd || "Unknown";
+  const date = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return date.toLocaleDateString(undefined, {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+  });
+}
+
 function isValidYouTubeUrl(url) {
   const regex =
     /^(https?:\/\/)?(www\.|m\.)?(youtube\.com\/(?:watch\?v=|shorts\/|live\/|embed\/|v\/)|youtu\.be\/)[a-zA-Z0-9_-]{11}/;
@@ -64,10 +87,10 @@ function displayResults(data) {
   textInfoDiv = document.createElement("div");
   textInfoDiv.className = "video-text-details"; // Add a class for potential styling
   textInfoDiv.innerHTML = `
-          <div class="video-title">${data.title}</div>
+          <div class="video-title">${escapeHtml(data.title)}</div>
           <div class="video-meta">
-              Duration: ${data.duration} | Views: ${data.view_count} | 
-              Uploaded: ${data.upload_date} | Channel: ${data.uploader}
+              Duration: ${escapeHtml(data.duration)} | Views: ${escapeHtml(data.view_count)} |
+              Uploaded: ${escapeHtml(formatUploadDate(data.upload_date))} | Channel: ${escapeHtml(data.uploader)}
           </div>
       `;
   videoInfo.appendChild(textInfoDiv); // Append new text info
@@ -150,9 +173,13 @@ function addCombinedSection(videoFormats, audioFormats) {
     // FFmpeg conversion (combine_mode), so the button and progress UI match what
     // will actually happen instead of switching after the task starts.
     const isDirect = videoFormat.combine_mode === "direct";
+    const surround = bestAudio && bestAudio.channel_label;
+    const audioText = surround
+      ? `Best Audio (${bestAudio.channel_label} surround)`
+      : "Best Audio";
     const codecInfo = `Video: ${videoFormat.width || "?"}x${
       videoFormat.height || "?"
-    } + Best Available Audio`;
+    } + ${audioText}`;
     const buttonLabel = isDirect ? "⬇ Download" : "🔄 Convert & Download";
     const hiddenUnlessConvert = isDirect ? ' style="display: none;"' : "";
 
@@ -162,8 +189,8 @@ function addCombinedSection(videoFormats, audioFormats) {
     combinedItem.innerHTML = `
     <div class="format-item-content">
         <div class="format-details">
-            <div class="format-type">⚡ ${videoQualityDisplay} + Best Audio (MP4)</div>
-            <div class="format-specs">${codecInfo}</div>
+            <div class="format-type">⚡ ${escapeHtml(videoQualityDisplay)} + Best Audio (MP4)</div>
+            <div class="format-specs">${escapeHtml(codecInfo)}</div>
         </div>
         <div style="display: flex; gap: 8px;">
             <button class="download-btn" style="background: linear-gradient(135deg, #a569bd, #8e44ad);">
@@ -850,7 +877,7 @@ function pollTaskStatus(
           buttonElement.progressContainer.innerHTML = `
             <div style="background: #fff3cd; border: 1px solid #ffeaa7; border-radius: 8px; padding: 12px; margin-top: 8px;">
               <div style="color: #856404; font-weight: 600; margin-bottom: 4px;">❌ Error</div>
-              <div style="color: #856404; font-size: 14px;">${errorMessage}</div>
+              <div style="color: #856404; font-size: 14px;">${escapeHtml(errorMessage)}</div>
             </div>
           `;
           toggleProgressContainer(buttonElement, true);
@@ -932,11 +959,14 @@ function addFormatItem(format, sectionType) {
   let qualityText = "";
   let typeIcon = "";
 
+  // Name the codec on video rows: a VP9 or AV1 file in an MP4 container won't
+  // play in QuickTime or on iPhone, so "(MP4)" alone is misleading.
+  const codecName = format.codec_label ? ` · ${format.codec_label}` : "";
   if (format.type === "video+audio") {
-    qualityText = `${format.quality} (${format.ext.toUpperCase()})`;
+    qualityText = `${format.quality}${codecName} (${format.ext.toUpperCase()})`;
     typeIcon = "🎬";
   } else if (format.type === "video-only") {
-    qualityText = `${format.quality} (${format.ext.toUpperCase()})`;
+    qualityText = `${format.quality}${codecName} (${format.ext.toUpperCase()})`;
     typeIcon = "📹";
   } else if (format.type === "audio-only") {
     qualityText = `${format.quality} (${
@@ -979,8 +1009,8 @@ function addFormatItem(format, sectionType) {
       ? ` | Size: ${format.filesize}`
       : "";
   detailsDiv.innerHTML = `
-      <div class="format-type">${typeIcon} ${qualityText}</div>
-      <div class="format-specs">${codecInfo}${sizeDisplay}</div>
+      <div class="format-type">${typeIcon} ${escapeHtml(qualityText)}</div>
+      <div class="format-specs">${escapeHtml(codecInfo + sizeDisplay)}</div>
   `;
 
   const actionsDiv = document.createElement("div");
