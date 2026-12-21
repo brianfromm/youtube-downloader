@@ -3,10 +3,10 @@
 
 # Linter and formatter
 # Pinned exactly: CI gates on this, so bumps must be deliberate
-ruff==0.17.7
+ruff==0.17.8
 
 # Traditional comprehensive linter (optional, for detailed analysis)
-pylint>=4.2.0
+pylint>=4.2.1
 
 # Type checking (optional)
-mypy>=2.4.1
+mypy>=2.5.0
